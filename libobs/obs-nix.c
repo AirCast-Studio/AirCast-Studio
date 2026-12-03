@@ -69,21 +69,22 @@ void add_default_module_paths(void)
 {
 	char *module_bin_path = os_get_executable_path_ptr("../" OBS_PLUGIN_PATH);
 	char *module_data_path = os_get_executable_path_ptr("../" OBS_DATA_PATH "/obs-plugins/%module%");
+	bool added_relative = false;
 
 	if (module_bin_path && module_data_path) {
 		char *abs_module_bin_path = os_get_abs_path_ptr(module_bin_path);
-		char *abs_module_install_path = os_get_abs_path_ptr(OBS_INSTALL_PREFIX "/" OBS_PLUGIN_DESTINATION);
-
-		if (abs_module_bin_path &&
-		    (!abs_module_install_path || strcmp(abs_module_bin_path, abs_module_install_path) != 0)) {
+		if (abs_module_bin_path) {
 			obs_add_module_path(module_bin_path, module_data_path);
+			added_relative = true;
+			bfree(abs_module_bin_path);
 		}
-		bfree(abs_module_install_path);
-		bfree(abs_module_bin_path);
 	}
 
 	bfree(module_bin_path);
 	bfree(module_data_path);
+
+	if (added_relative)
+		return;
 
 	for (int i = 0; i < module_patterns_size; i++) {
 		obs_add_module_path(module_bin[i], module_data[i]);

@@ -60,8 +60,11 @@ if(AIRCAST_BUILD_PLUGIN)
     set_tests_properties(peer PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
   endif()
 
-  add_library(aircast MODULE src/plugin-main.cpp src/camera_source.cpp)
+  add_library(aircast MODULE src/plugin-main.cpp src/camera_source.cpp src/preview_server.cpp)
   target_link_libraries(aircast PRIVATE aircast-peer OBS::libobs)
+  if(WIN32)
+    target_link_libraries(aircast PRIVATE ws2_32)
+  endif()
   target_compile_options(aircast PRIVATE -Wall -Wextra)
   # Keep libdatachannel's symbols private so they can't clash with another copy in OBS.
   set_target_properties(aircast PROPERTIES PREFIX "" CXX_VISIBILITY_PRESET hidden)

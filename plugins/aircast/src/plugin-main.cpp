@@ -7,8 +7,12 @@
 //   close   { camera_id, session? }
 //   control { camera_id, json }  (a full 03-protocol envelope, sent on the `control` channel)
 //   list    {} -> { cameras: [{ camera_id, name, state, session, role }] }
+//   preview_info {} -> { port, token }  (local binary WS server streaming raw I420 frames)
+//   preview_program { enabled } -> { enabled, width, height }
+//   preview_select { camera_id } -> { camera_id }  (selected Preview camera gets 960p@30fps; others 320p@10fps)
 // Events (VendorEvent): message { camera_id, channel, json } · state { camera_id, session, state }
 #include "camera_source.h"
+#include "preview_server.h"
 
 #include <obs-module.h>
 #include <obs-websocket-api.h>
@@ -46,6 +50,32 @@ void req_control(obs_data_t *req, obs_data_t *res, void *)
 }
 
 void req_list(obs_data_t *, obs_data_t *res, void *) { aircast::list_cameras(res); }
+
+void req_preview_info(obs_data_t *, obs_data_t *res, void *)
+{
+	auto ep = aircast::start_preview_server();
+	if (!ep.port) {
+		obs_data_set_string(res, "error", "Preview server failed to start");
+		return;
+	}
+	obs_data_set_int(res, "port", ep.port);
+	obs_data_set_string(res, "token", ep.token.c_str());
+}
+
+void req_preview_program(obs_data_t *req, obs_data_t *res, void *)
+{
+	auto st = aircast::set_program_preview(obs_data_get_bool(req, "enabled"));
+	obs_data_set_bool(res, "enabled", st.enabled);
+	obs_data_set_int(res, "width", st.width);
+	obs_data_set_int(res, "height", st.height);
+}
+
+void req_preview_select(obs_data_t *req, obs_data_t *res, void *)
+{
+	int id = int(obs_data_get_int(req, "camera_id"));
+	aircast::set_selected_preview_camera(id);
+	obs_data_set_int(res, "camera_id", id > 0 ? id : 0);
+}
 } // namespace
 
 bool obs_module_load(void)
@@ -66,10 +96,14 @@ void obs_module_post_load(void)
 	obs_websocket_vendor_register_request(g_vendor, "close", req_close, nullptr);
 	obs_websocket_vendor_register_request(g_vendor, "control", req_control, nullptr);
 	obs_websocket_vendor_register_request(g_vendor, "list", req_list, nullptr);
+	obs_websocket_vendor_register_request(g_vendor, "preview_info", req_preview_info, nullptr);
+	obs_websocket_vendor_register_request(g_vendor, "preview_program", req_preview_program, nullptr);
+	obs_websocket_vendor_register_request(g_vendor, "preview_select", req_preview_select, nullptr);
 	aircast::set_event_emitter([](const char *event, obs_data_t *data) { obs_websocket_vendor_emit_event(g_vendor, event, data); });
 }
 
 void obs_module_unload(void)
 {
+	aircast::stop_preview_server();
 	aircast::shutdown_cameras();
 }

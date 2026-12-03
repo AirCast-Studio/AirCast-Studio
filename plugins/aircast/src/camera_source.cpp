@@ -1,6 +1,7 @@
 #include "camera_source.h"
 
 #include "peer.h"
+#include "preview_server.h"
 
 #include <obs-module.h>
 #include <util/platform.h>
@@ -71,16 +72,21 @@ void emit(const char *event, int camera_id, std::initializer_list<std::pair<cons
 
 void deliver_video(int camera_id, Feed feed, const AVFrame *fr)
 {
-	if (fr->format != AV_PIX_FMT_YUV420P && fr->format != AV_PIX_FMT_YUVJ420P)
-		return;  // the software H.264 decoder only gives 4:2:0 8-bit for phone streams
+	const bool nv12 = fr->format == AV_PIX_FMT_NV12;
+	const bool i420 = fr->format == AV_PIX_FMT_YUV420P || fr->format == AV_PIX_FMT_YUVJ420P;
+	if (!nv12 && !i420)
+		return;  // software H.264 gives YUV420P/J; HW decoders (VAAPI/NVDEC/D3D11VA/VT) give NV12
+	if (feed == Feed::Main)
+		push_camera_preview(camera_id, fr);
 	obs_source_frame f = {};
-	for (int i = 0; i < 3; ++i) {
+	const int planes = nv12 ? 2 : 3;
+	for (int i = 0; i < planes; ++i) {
 		f.data[i] = fr->data[i];
 		f.linesize[i] = uint32_t(fr->linesize[i]);
 	}
 	f.width = uint32_t(fr->width);
 	f.height = uint32_t(fr->height);
-	f.format = VIDEO_FORMAT_I420;
+	f.format = nv12 ? VIDEO_FORMAT_NV12 : VIDEO_FORMAT_I420;
 	f.timestamp = os_gettime_ns();
 	f.full_range = fr->color_range == AVCOL_RANGE_JPEG || fr->format == AV_PIX_FMT_YUVJ420P;
 	video_format_get_parameters_for_format(fr->colorspace == AVCOL_SPC_BT709 ? VIDEO_CS_709 : VIDEO_CS_601,
