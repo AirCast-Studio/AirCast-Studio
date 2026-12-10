@@ -42,7 +42,10 @@ using SceneCollection = OBS::SceneCollection;
 
 // MARK: Constant Expressions
 
-static constexpr std::string_view SceneCollectionPath = "/obs-studio/basic/scenes/";
+static inline std::string GetSceneCollectionPath()
+{
+	return "/" + AirCastConfigPath("basic/scenes/");
+}
 
 namespace DataKeys {
 static constexpr std::string_view AbsoluteCoordinates = "AbsoluteCoordinates";
@@ -253,10 +256,11 @@ SceneCollection &OBSBasic::CreateSceneCollection(const std::string &collectionNa
 					    collectionName);
 	}
 
+	const std::string sceneCollectionPath = GetSceneCollectionPath();
 	std::string collectionFile;
-	collectionFile.reserve(App()->userScenesLocation.u8string().size() + SceneCollectionPath.size() +
+	collectionFile.reserve(App()->userScenesLocation.u8string().size() + sceneCollectionPath.size() +
 			       fileName.size());
-	collectionFile.append(App()->userScenesLocation.u8string()).append(SceneCollectionPath).append(fileName);
+	collectionFile.append(App()->userScenesLocation.u8string()).append(sceneCollectionPath).append(fileName);
 
 	if (!GetClosestUnusedFileName(collectionFile, "json")) {
 		throw std::invalid_argument("Failed to get closest file name for new scene collection: " + fileName);
@@ -430,7 +434,7 @@ void OBSBasic::RefreshSceneCollectionCache()
 	OBSSceneCollectionCache foundCollections{};
 
 	const std::filesystem::path collectionsPath =
-		App()->userScenesLocation / std::filesystem::u8path(SceneCollectionPath.substr(1));
+		App()->userScenesLocation / std::filesystem::u8path(AirCastConfigPath("basic/scenes/"));
 
 	if (!std::filesystem::exists(collectionsPath)) {
 		blog(LOG_WARNING, "Failed to get scene collections config path");

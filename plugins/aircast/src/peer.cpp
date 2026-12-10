@@ -6,11 +6,14 @@
 
 #include <rtc/rtc.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <map>
 #include <mutex>
+#include <optional>
 #include <random>
 #include <vector>
 
@@ -100,9 +103,68 @@ struct VideoPipe {
 	int64_t last_pli = 0;
 };
 
+class AudioJitterBuffer {
+public:
+	static constexpr int64_t kMaxHoldMs = 40;
+	static constexpr size_t kMaxPackets = 64;
+
+	void push(RtpPacket pkt, int64_t now_ms)
+	{
+		int64_t u = unwrap(pkt.seq);
+		if (!next_seq_)
+			next_seq_ = u;
+		if (u < *next_seq_)
+			return;
+		packets_.try_emplace(u, Entry{std::move(pkt), now_ms});
+		highest_ = std::max(highest_, u);
+		while (packets_.size() > kMaxPackets) {
+			auto first = packets_.begin();
+			*next_seq_ = first->first + 1;
+			packets_.erase(first);
+		}
+	}
+
+	std::optional<RtpPacket> pop(int64_t now_ms)
+	{
+		if (packets_.empty() || !next_seq_)
+			return std::nullopt;
+		if (auto it = packets_.find(*next_seq_); it != packets_.end()) {
+			RtpPacket out = std::move(it->second.pkt);
+			packets_.erase(it);
+			++(*next_seq_);
+			return out;
+		}
+		auto first = packets_.begin();
+		if (now_ms - first->second.arrival_ms >= kMaxHoldMs) {
+			RtpPacket out = std::move(first->second.pkt);
+			*next_seq_ = first->first + 1;
+			packets_.erase(first);
+			return out;
+		}
+		return std::nullopt;
+	}
+
+private:
+	struct Entry {
+		RtpPacket pkt;
+		int64_t arrival_ms;
+	};
+	int64_t unwrap(uint16_t seq) const
+	{
+		if (!next_seq_ && packets_.empty())
+			return seq;
+		int64_t ref = next_seq_.value_or(highest_);
+		return ref + int16_t(seq - uint16_t(ref));
+	}
+	std::map<int64_t, Entry> packets_;
+	std::optional<int64_t> next_seq_;
+	int64_t highest_ = 0;
+};
+
 struct AudioPipe {
 	std::shared_ptr<rtc::Track> track;
 	std::mutex m;
+	AudioJitterBuffer jb;
 	Decoder dec{Decoder::Codec::Opus};
 };
 } // namespace
@@ -153,13 +215,14 @@ struct Peer::Impl {
 
 	void on_audio_rtp(AudioPipe &p, const rtc::binary &data)
 	{
-		// shortcut: no audio jitter buffer or RTCP-SR A/V sync yet (plan §2.2 rtp_audio); OBS
-		// timestamps on arrival. Add both when the M1 gate shows audio drift on 4G.
 		auto pkt = parse_rtp(reinterpret_cast<const uint8_t *>(data.data()), data.size());
 		if (!pkt || pkt->payload.empty())
 			return;
+		int64_t t = now_ms();
 		std::lock_guard l(p.m);
-		p.dec.decode(pkt->payload.data(), pkt->payload.size(), [&](const AVFrame *fr) { sink.audio(fr); });
+		p.jb.push(std::move(*pkt), t);
+		while (auto ready = p.jb.pop(t))
+			p.dec.decode(ready->payload.data(), ready->payload.size(), [&](const AVFrame *fr) { sink.audio(fr); });
 	}
 
 	void apply_role()  // with m held
@@ -174,7 +237,8 @@ struct Peer::Impl {
 	}
 };
 
-Peer::Peer(int camera_id, std::string session, const std::string &offer_sdp, Role role, PeerSink sink)
+Peer::Peer(int camera_id, std::string session, const std::string &offer_sdp, Role role, PeerSink sink,
+           const std::vector<IceServerConfig> &ice_servers)
 	: impl_(std::make_shared<Impl>())
 {
 	auto &I = *impl_;
@@ -189,8 +253,23 @@ Peer::Peer(int camera_id, std::string session, const std::string &offer_sdp, Rol
 		I.game |= id == "screen";
 
 	rtc::Configuration cfg;
-	cfg.iceServers.emplace_back("stun:stun.l.google.com:19302");
-	cfg.iceServers.emplace_back("stun:stun1.l.google.com:19302");
+	for (const auto &entry : ice_servers) {
+		if (entry.url.empty())
+			continue;
+		try {
+			rtc::IceServer srv(entry.url);
+			if (!entry.username.empty())
+				srv.username = entry.username;
+			if (!entry.credential.empty())
+				srv.password = entry.credential;
+			cfg.iceServers.push_back(std::move(srv));
+		} catch (const std::exception &) {
+		}
+	}
+	if (cfg.iceServers.empty()) {
+		cfg.iceServers.emplace_back("stun:stun.l.google.com:19302");
+		cfg.iceServers.emplace_back("stun:stun1.l.google.com:19302");
+	}
 	I.pc = std::make_shared<rtc::PeerConnection>(cfg);
 	std::weak_ptr<Impl> weak = impl_;
 

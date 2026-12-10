@@ -24,6 +24,8 @@ struct Camera {
 	std::shared_ptr<Peer> peer;
 	std::string name;
 	std::string state = "closed";
+	bool has_audio_ts = false;
+	uint64_t next_audio_ts_ns = 0;
 };
 
 struct Src {
@@ -77,7 +79,9 @@ void deliver_video(int camera_id, Feed feed, const AVFrame *fr)
 	if (!nv12 && !i420)
 		return;  // software H.264 gives YUV420P/J; HW decoders (VAAPI/NVDEC/D3D11VA/VT) give NV12
 	if (feed == Feed::Main)
-		push_camera_preview(camera_id, fr);
+		push_camera_preview(camera_id, fr, false);
+	else if (feed == Feed::Face)
+		push_camera_preview(camera_id, fr, true);
 	obs_source_frame f = {};
 	const int planes = nv12 ? 2 : 3;
 	for (int i = 0; i < planes; ++i) {
@@ -111,8 +115,23 @@ void deliver_audio(int camera_id, const AVFrame *fr)
 		a.data[1] = fr->data[1];
 	a.format = planar ? AUDIO_FORMAT_FLOAT_PLANAR : AUDIO_FORMAT_FLOAT;
 	a.samples_per_sec = uint32_t(fr->sample_rate);
-	a.timestamp = os_gettime_ns();
+	uint64_t now = os_gettime_ns();
+	uint64_t sr = fr->sample_rate > 0 ? uint64_t(fr->sample_rate) : 48000ULL;
+	uint64_t dur_ns = (uint64_t(fr->nb_samples) * 1'000'000'000ULL) / sr;
 	std::lock_guard l(g_m);
+	auto it = g_cams.find(camera_id);
+	if (it != g_cams.end()) {
+		Camera &c = it->second;
+		constexpr uint64_t kMaxDriftNs = 250'000'000ULL;
+		if (!c.has_audio_ts || now > c.next_audio_ts_ns + kMaxDriftNs || c.next_audio_ts_ns > now + kMaxDriftNs) {
+			c.next_audio_ts_ns = now;
+			c.has_audio_ts = true;
+		}
+		a.timestamp = c.next_audio_ts_ns;
+		c.next_audio_ts_ns += dur_ns;
+	} else {
+		a.timestamp = now;
+	}
 	for (Src *s : g_srcs)
 		if (s->camera_id == camera_id && s->feed == Feed::Main)
 			obs_source_output_audio(s->source, &a);
@@ -222,7 +241,8 @@ void set_event_emitter(EventEmitter e)
 	g_emit = std::move(e);
 }
 
-std::string accept_offer(int camera_id, const std::string &name, const std::string &session, const std::string &sdp)
+std::string accept_offer(int camera_id, const std::string &name, const std::string &session, const std::string &sdp,
+                         const std::vector<IceServerConfig> &ice_servers)
 {
 	Role role;
 	{
@@ -241,15 +261,17 @@ std::string accept_offer(int camera_id, const std::string &name, const std::stri
 				auto it = g_cams.find(camera_id);
 				if (it != g_cams.end() && it->second.peer && it->second.peer->session() == session) {
 					it->second.state = st;
-					if (st == "closed")
+					if (st == "closed") {
+						it->second.has_audio_ts = false;
 						clear_video(camera_id);
+					}
 				}
 			}
 			emit("state", camera_id, {{"session", session}, {"state", st}});
 		},
 	};
 	// Built outside g_m: ICE gathering takes up to 3 s and the sink needs g_m meanwhile.
-	auto peer = std::make_shared<Peer>(camera_id, session, sdp, role, std::move(sink));
+	auto peer = std::make_shared<Peer>(camera_id, session, sdp, role, std::move(sink), ice_servers);
 	std::string answer = peer->answer();
 
 	std::shared_ptr<Peer> old;
@@ -259,6 +281,7 @@ std::string accept_offer(int camera_id, const std::string &name, const std::stri
 		old = std::move(c.peer);  // a new offer replaces the old session (phone reconnected)
 		c.peer = peer;
 		c.state = "connecting";
+		c.has_audio_ts = false;
 		if (!name.empty())
 			c.name = name;
 		update_role(camera_id);  // a source may have gone live while we gathered

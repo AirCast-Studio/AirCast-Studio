@@ -5,6 +5,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 struct AVFrame;
 
@@ -12,6 +13,12 @@ namespace aircast {
 
 enum class Feed { Main, Face };  // Face = the camera track while the phone is in game mode
 enum class Role { Program, Preview };
+
+struct IceServerConfig {
+	std::string url;
+	std::string username;
+	std::string credential;
+};
 
 struct PeerSink {
 	std::function<void(Feed, const AVFrame *)> video;  // network thread
@@ -23,7 +30,8 @@ struct PeerSink {
 class Peer {
 public:
 	// Applies the phone's offer and gathers ICE (non-trickle, up to ~3 s). Throws on a bad offer.
-	Peer(int camera_id, std::string session, const std::string &offer_sdp, Role role, PeerSink sink);
+	Peer(int camera_id, std::string session, const std::string &offer_sdp, Role role, PeerSink sink,
+	     const std::vector<IceServerConfig> &ice_servers = {});
 	~Peer();
 
 	std::string answer() const;

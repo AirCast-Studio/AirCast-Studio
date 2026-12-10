@@ -31,8 +31,9 @@ ProgramPreviewState set_program_preview(bool enabled);
 // Selected camera streams at up to 960 px @ full fps; other cards are capped at 320 px @ 10 fps.
 void set_selected_preview_camera(int camera_id);
 
-// Non-blocking: copies/downsamples an I420/NV12 AVFrame into the latest-frame mailbox for `camera_id`.
+// Non-blocking: copies/downsamples an I420/NV12 AVFrame into the latest-frame mailbox for `camera_id`
+// (or `camera_id | 0x80000000` when `face` is true for the game-mode face feed).
 // No-op when no preview client is connected.
-void push_camera_preview(int camera_id, const AVFrame *fr);
+void push_camera_preview(int camera_id, const AVFrame *fr, bool face = false);
 
 } // namespace aircast

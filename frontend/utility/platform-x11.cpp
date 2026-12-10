@@ -78,11 +78,12 @@ void CheckIfAlreadyRunning(bool &already_running)
 		return;
 	}
 
+	const char *sockPrefix = opt_aircast_engine ? "/com/aircast/studio" : "/com/obsproject";
 	struct sockaddr_un bindInfo;
 	memset(&bindInfo, 0, sizeof(sockaddr_un));
 	bindInfo.sun_family = AF_LOCAL;
 	auto bindInfoStrlen = snprintf(bindInfo.sun_path + 1, sizeof(bindInfo.sun_path) - 1, "%s %d %s",
-				       "/com/obsproject", getpid(), App()->GetVersionString().c_str());
+				       sockPrefix, getpid(), App()->GetVersionString().c_str());
 
 	int bindErr = bind(uniq, (struct sockaddr *)&bindInfo, sizeof(sa_family_t) + 1 + bindInfoStrlen);
 	already_running = bindErr == 0 ? 0 : 1;
@@ -100,10 +101,11 @@ void CheckIfAlreadyRunning(bool &already_running)
 	char *line = NULL;
 	size_t n = 0;
 	int obsCnt = 0;
+	const std::string sockNeedle = std::string("@") + sockPrefix;
 	while (getdelim(&line, &n, ' ', fp) != EOF) {
 		line[strcspn(line, "\n")] = '\0';
 		if (*line == '@') {
-			if (strstr(line, "@/com/obsproject") != NULL) {
+			if (strstr(line, sockNeedle.c_str()) != NULL) {
 				++obsCnt;
 			}
 		}
@@ -147,7 +149,9 @@ const char *RunOnce::thr_name = "OBS runonce";
 
 void CheckIfAlreadyRunning(bool &already_running)
 {
-	std::string tmpfile_name = "/tmp/obs-studio.lock." + std::to_string(geteuid());
+	std::string tmpfile_name =
+		std::string(opt_aircast_engine ? "/tmp/aircast-studio.lock." : "/tmp/obs-studio.lock.") +
+		std::to_string(geteuid());
 	int fd = open(tmpfile_name.c_str(), O_RDWR | O_CREAT | O_EXLOCK, 0600);
 	if (fd == -1) {
 		already_running = true;

@@ -51,7 +51,13 @@ int main()
 	int pli = 0;
 
 	// ── the "phone" ──
-	auto phone = std::make_shared<rtc::PeerConnection>(rtc::Configuration{});
+	rtc::Configuration phone_cfg;
+	phone_cfg.disableAutoNegotiation = true;
+	auto phone = std::make_shared<rtc::PeerConnection>(phone_cfg);
+	phone->onGatheringStateChange([&](rtc::PeerConnection::GatheringState s) {
+		if (s == rtc::PeerConnection::GatheringState::Complete)
+			f.set([&] { gathered = true; });
+	});
 	rtc::Description::Video media("0", rtc::Description::Direction::SendOnly);
 	media.addH264Codec(102);
 	media.addSSRC(SSRC, "cam", "camera", "t1");
@@ -84,11 +90,9 @@ int main()
 			}
 		},
 		nullptr);
-	phone->onGatheringStateChange([&](rtc::PeerConnection::GatheringState s) {
-		if (s == rtc::PeerConnection::GatheringState::Complete)
-			f.set([&] { gathered = true; });
-	});
 	phone->setLocalDescription();
+	if (phone->gatheringState() == rtc::PeerConnection::GatheringState::Complete)
+		f.set([&] { gathered = true; });
 	CHECK(f.wait([&] { return gathered; }, 5s));
 	std::string offer = std::string(*phone->localDescription());
 

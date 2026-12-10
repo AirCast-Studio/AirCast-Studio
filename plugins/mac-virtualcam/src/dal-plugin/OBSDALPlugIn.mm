@@ -171,7 +171,7 @@ typedef enum {
 {
     switch (address.mSelector) {
         case kCMIOObjectPropertyName:
-            *static_cast<CFStringRef *>(data) = CFSTR("OBS Virtual Camera Plugin");
+            *static_cast<CFStringRef *>(data) = CFSTR("AirCast Virtual Camera Plugin");
             *dataUsed = sizeof(CFStringRef);
             return;
         default:

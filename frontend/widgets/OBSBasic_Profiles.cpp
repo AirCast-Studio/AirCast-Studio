@@ -29,8 +29,11 @@
 
 // MARK: Constant Expressions
 
-constexpr std::string_view OBSProfilePath = "/obs-studio/basic/profiles/";
 constexpr std::string_view OBSProfileSettingsFile = "basic.ini";
+static inline std::string GetOBSProfilePath()
+{
+	return "/" + AirCastConfigPath("basic/profiles/");
+}
 
 // MARK: Forward Declarations
 
@@ -148,10 +151,11 @@ const OBSProfile &OBSBasic::CreateProfile(const std::string &profileName)
 		throw std::invalid_argument("Failed to create safe directory for new profile: " + profileName);
 	}
 
+	const std::string obsProfilePath = GetOBSProfilePath();
 	std::string profileDirectory;
-	profileDirectory.reserve(App()->userProfilesLocation.u8string().size() + OBSProfilePath.size() +
+	profileDirectory.reserve(App()->userProfilesLocation.u8string().size() + obsProfilePath.size() +
 				 directoryName.size());
-	profileDirectory.append(App()->userProfilesLocation.u8string()).append(OBSProfilePath).append(directoryName);
+	profileDirectory.append(App()->userProfilesLocation.u8string()).append(obsProfilePath).append(directoryName);
 
 	if (!GetClosestUnusedFileName(profileDirectory, nullptr)) {
 		throw std::invalid_argument("Failed to get closest directory name for new profile: " + profileName);
@@ -336,7 +340,7 @@ void OBSBasic::RefreshProfileCache()
 	std::map<std::string, OBSProfile> foundProfiles{};
 
 	const std::filesystem::path profilesPath =
-		App()->userProfilesLocation / std::filesystem::u8path(OBSProfilePath.substr(1));
+		App()->userProfilesLocation / std::filesystem::u8path(AirCastConfigPath("basic/profiles/"));
 	const std::filesystem::path profileSettingsFile = std::filesystem::u8path(OBSProfileSettingsFile);
 
 	if (!std::filesystem::exists(profilesPath)) {
@@ -562,11 +566,12 @@ void OBSBasic::on_actionImportProfile_triggered()
 			return;
 		}
 
+		const std::string obsProfilePath = GetOBSProfilePath();
 		std::string destinationPathString;
-		destinationPathString.reserve(App()->userProfilesLocation.u8string().size() + OBSProfilePath.size() +
+		destinationPathString.reserve(App()->userProfilesLocation.u8string().size() + obsProfilePath.size() +
 					      directoryName.size());
 		destinationPathString.append(App()->userProfilesLocation.u8string())
-			.append(OBSProfilePath)
+			.append(obsProfilePath)
 			.append(directoryName);
 
 		const std::filesystem::path destinationPath = std::filesystem::u8path(destinationPathString);

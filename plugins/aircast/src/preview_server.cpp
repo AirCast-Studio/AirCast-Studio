@@ -265,7 +265,7 @@ std::atomic<uint32_t> g_seq{1};
 
 std::atomic<int> g_selected_camera{0};
 std::mutex g_thumb_mtx;
-std::map<int, uint64_t> g_last_thumb_ns;
+std::map<uint32_t, uint64_t> g_last_thumb_ns;
 
 // Program raw video callback state
 std::mutex g_prog_mtx;
@@ -345,6 +345,24 @@ void set_sock_timeouts(sock_t s, int ms)
 #endif
 }
 
+bool is_allowed_origin(std::string origin)
+{
+	if (origin.empty())
+		return true;
+	for (char &c : origin)
+		c = char(std::tolower(static_cast<unsigned char>(c)));
+	if (origin == "null" || origin == "file://" || origin.rfind("file://", 0) == 0)
+		return true;
+	for (const std::string_view prefix :
+	     {"http://127.0.0.1", "https://127.0.0.1", "http://localhost", "https://localhost"}) {
+		if (origin.rfind(prefix, 0) == 0) {
+			if (origin.size() == prefix.size() || origin[prefix.size()] == ':' || origin[prefix.size()] == '/')
+				return true;
+		}
+	}
+	return false;
+}
+
 bool do_ws_handshake(sock_t s, const std::string &expected_token)
 {
 	set_sock_timeouts(s, 2000);
@@ -364,17 +382,17 @@ bool do_ws_handshake(sock_t s, const std::string &expected_token)
 	std::string req_line = req.substr(0, first_eol);
 	std::string needle = "token=" + expected_token;
 	auto tok_pos = req_line.find(needle);
-	if (tok_pos == std::string::npos) {
+	size_t after_tok = tok_pos == std::string::npos ? 0 : tok_pos + needle.size();
+	if (tok_pos == std::string::npos ||
+	    (after_tok < req_line.size() && req_line[after_tok] != ' ' && req_line[after_tok] != '&')) {
 		static constexpr char k403[] = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 		send_all(s, reinterpret_cast<const uint8_t *>(k403), sizeof(k403) - 1);
 		return false;
 	}
-	size_t after_tok = tok_pos + needle.size();
-	if (after_tok < req_line.size() && req_line[after_tok] != ' ' && req_line[after_tok] != '&')
-		return false;
 
-	// Parse Sec-WebSocket-Key (case-insensitive header name)
+	// Parse Sec-WebSocket-Key and Origin (case-insensitive header names)
 	std::string ws_key;
+	std::string origin;
 	size_t pos = first_eol + 2;
 	while (pos < req.size()) {
 		auto eol = req.find("\r\n", pos);
@@ -388,14 +406,23 @@ bool do_ws_handshake(sock_t s, const std::string &expected_token)
 		std::string name = line.substr(0, colon);
 		for (char &c : name)
 			c = char(std::tolower(static_cast<unsigned char>(c)));
-		if (name == "sec-websocket-key") {
-			ws_key = line.substr(colon + 1);
-			while (!ws_key.empty() && (ws_key.front() == ' ' || ws_key.front() == '\t'))
-				ws_key.erase(ws_key.begin());
-			while (!ws_key.empty() && (ws_key.back() == ' ' || ws_key.back() == '\t'))
-				ws_key.pop_back();
-			break;
-		}
+		auto trim_val = [&](size_t start) {
+			std::string val = line.substr(start);
+			while (!val.empty() && (val.front() == ' ' || val.front() == '\t'))
+				val.erase(val.begin());
+			while (!val.empty() && (val.back() == ' ' || val.back() == '\t'))
+				val.pop_back();
+			return val;
+		};
+		if (name == "sec-websocket-key")
+			ws_key = trim_val(colon + 1);
+		else if (name == "origin")
+			origin = trim_val(colon + 1);
+	}
+	if (!is_allowed_origin(origin)) {
+		static constexpr char k403[] = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+		send_all(s, reinterpret_cast<const uint8_t *>(k403), sizeof(k403) - 1);
+		return false;
 	}
 	if (ws_key.empty())
 		return false;
@@ -417,45 +444,99 @@ bool do_ws_handshake(sock_t s, const std::string &expected_token)
 	return true;
 }
 
+int poll_socket_readable(sock_t s)
+{
+#ifdef _WIN32
+	fd_set rfds, efds;
+	FD_ZERO(&rfds);
+	FD_ZERO(&efds);
+	FD_SET(s, &rfds);
+	FD_SET(s, &efds);
+	timeval tv{0, 0};
+	int rc = select(0, &rfds, nullptr, &efds, &tv);
+	if (rc < 0 || (rc > 0 && FD_ISSET(s, &efds)))
+		return -1;
+	return (rc > 0 && FD_ISSET(s, &rfds)) ? 1 : 0;
+#else
+	pollfd pfd{s, POLLIN, 0};
+	int rc = poll(&pfd, 1, 0);
+	if (rc < 0)
+		return -1;
+	if (rc > 0 && (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)))
+		return -1;
+	return (rc > 0 && (pfd.revents & POLLIN)) ? 1 : 0;
+#endif
+}
+
+bool recv_exact_bytes(sock_t s, uint8_t *buf, size_t len)
+{
+	size_t got = 0;
+	while (got < len) {
+		auto r = recv(s, reinterpret_cast<char *>(buf + got),
+#ifdef _WIN32
+		              int(len - got),
+#else
+		              len - got,
+#endif
+		              0);
+		if (r <= 0)
+			return false;
+		got += size_t(r);
+	}
+	return true;
+}
+
 // Drain any incoming control frames (close/ping) without blocking. Returns false if closed.
 bool check_client_alive(sock_t s)
 {
-#ifndef _WIN32
-	pollfd pfd{s, POLLIN, 0};
-	while (poll(&pfd, 1, 0) > 0) {
-		if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))
+	for (;;) {
+		int st = poll_socket_readable(s);
+		if (st < 0)
 			return false;
-		if (!(pfd.revents & POLLIN))
+		if (st == 0)
 			break;
 		uint8_t hdr[2];
-		auto n = recv(s, hdr, 2, MSG_DONTWAIT);
-		if (n <= 0)
+#ifdef _WIN32
+		u_long nb = 1;
+		ioctlsocket(s, FIONBIO, &nb);
+		int n = recv(s, reinterpret_cast<char *>(hdr), 2, 0);
+		nb = 0;
+		ioctlsocket(s, FIONBIO, &nb);
+		if (n < 0 && WSAGetLastError() == WSAEWOULDBLOCK)
+			break;
+		if (n != 2)
 			return false;
+#else
+		auto n = recv(s, hdr, 2, MSG_DONTWAIT);
+		if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+			break;
+		if (n != 2)
+			return false;
+#endif
 		uint8_t opcode = hdr[0] & 0x0F;
 		bool masked = (hdr[1] & 0x80) != 0;
 		uint64_t plen = hdr[1] & 0x7F;
 		if (plen == 126) {
 			uint8_t ext[2];
-			if (recv(s, ext, 2, 0) != 2) return false;
+			if (!recv_exact_bytes(s, ext, 2))
+				return false;
 			plen = (uint64_t(ext[0]) << 8) | ext[1];
 		} else if (plen == 127) {
 			uint8_t ext[8];
-			if (recv(s, ext, 8, 0) != 8) return false;
+			if (!recv_exact_bytes(s, ext, 8))
+				return false;
 			plen = 0;
-			for (int i = 0; i < 8; ++i) plen = (plen << 8) | ext[i];
+			for (int i = 0; i < 8; ++i)
+				plen = (plen << 8) | ext[i];
 		}
 		uint8_t mask[4] = {};
-		if (masked && recv(s, mask, 4, 0) != 4)
+		if (masked && !recv_exact_bytes(s, mask, 4))
 			return false;
 		if (plen > 4096)
 			return false;
 		std::vector<uint8_t> body(static_cast<size_t>(plen));
-		size_t got = 0;
-		while (got < body.size()) {
-			auto r = recv(s, body.data() + got, body.size() - got, 0);
-			if (r <= 0) return false;
-			got += size_t(r);
-		}
+		if (!body.empty() && !recv_exact_bytes(s, body.data(), body.size()))
+			return false;
 		if (masked)
 			for (size_t i = 0; i < body.size(); ++i)
 				body[i] ^= mask[i & 3];
@@ -465,9 +546,6 @@ bool check_client_alive(sock_t s)
 			if (!send_ws_frame(s, 0xA, body.data(), body.size()))
 				return false;
 	}
-#else
-	(void)s;
-#endif
 	return true;
 }
 
@@ -712,7 +790,7 @@ void set_selected_preview_camera(int camera_id)
 	g_selected_camera.store(camera_id > 0 ? camera_id : 0, std::memory_order_release);
 }
 
-void push_camera_preview(int camera_id, const AVFrame *fr)
+void push_camera_preview(int camera_id, const AVFrame *fr, bool face)
 {
 	if (camera_id <= 0 || !fr || !g_client_connected.load(std::memory_order_relaxed))
 		return;
@@ -724,18 +802,23 @@ void push_camera_preview(int camera_id, const AVFrame *fr)
 		return;
 
 	const bool selected = (camera_id == g_selected_camera.load(std::memory_order_acquire));
-	if (!selected) {
+	if (face && !selected)
+		return;
+
+	const uint32_t channel_id = face ? (uint32_t(camera_id) | 0x80000000u) : uint32_t(camera_id);
+	if (!selected || face) {
 		uint64_t now = os_gettime_ns();
+		const uint64_t min_interval = face ? (33ULL * 1000ULL * 1000ULL) : kThumbMinIntervalNs;
 		std::lock_guard tl(g_thumb_mtx);
-		auto &last = g_last_thumb_ns[camera_id];
-		if (last != 0 && now >= last && (now - last) < kThumbMinIntervalNs)
+		auto &last = g_last_thumb_ns[channel_id];
+		if (last != 0 && now >= last && (now - last) < min_interval)
 			return;
 		last = now;
 	}
 
 	uint32_t src_w = uint32_t(fr->width) & ~1u;
 	uint32_t src_h = uint32_t(fr->height) & ~1u;
-	uint32_t max_dim = selected ? kMaxPreviewDim : kMaxThumbDim;
+	uint32_t max_dim = (selected && !face) ? kMaxPreviewDim : kMaxThumbDim;
 	uint32_t out_w = src_w;
 	uint32_t out_h = src_h;
 	uint32_t max_side = std::max(src_w, src_h);
@@ -754,7 +837,7 @@ void push_camera_preview(int camera_id, const AVFrame *fr)
 	size_t y_bytes = size_t(out_w) * out_h;
 	size_t uv_bytes = (size_t(out_w) / 2) * (size_t(out_h) / 2);
 	std::vector<uint8_t> pkt(16 + y_bytes + uv_bytes * 2);
-	pack_header(pkt.data(), uint32_t(camera_id), uint16_t(out_w), uint16_t(out_h), flags,
+	pack_header(pkt.data(), channel_id, uint16_t(out_w), uint16_t(out_h), flags,
 	            g_seq.fetch_add(1, std::memory_order_relaxed));
 
 	uint8_t *dst = pkt.data() + 16;
@@ -771,7 +854,7 @@ void push_camera_preview(int camera_id, const AVFrame *fr)
 
 	{
 		std::lock_guard l(g_q_mtx);
-		g_pending[uint32_t(camera_id)] = std::move(pkt);
+		g_pending[channel_id] = std::move(pkt);
 	}
 	g_q_cv.notify_one();
 }

@@ -60,7 +60,7 @@ if(AIRCAST_BUILD_PLUGIN)
     set_tests_properties(peer PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
   endif()
 
-  add_library(aircast MODULE src/plugin-main.cpp src/camera_source.cpp src/preview_server.cpp)
+  add_library(aircast MODULE src/plugin-main.cpp src/camera_source.cpp src/preview_server.cpp src/outputs.cpp)
   target_link_libraries(aircast PRIVATE aircast-peer OBS::libobs)
   if(WIN32)
     target_link_libraries(aircast PRIVATE ws2_32)
@@ -68,7 +68,9 @@ if(AIRCAST_BUILD_PLUGIN)
   target_compile_options(aircast PRIVATE -Wall -Wextra)
   # Keep libdatachannel's symbols private so they can't clash with another copy in OBS.
   set_target_properties(aircast PROPERTIES PREFIX "" CXX_VISIBILITY_PRESET hidden)
-  target_link_options(aircast PRIVATE -Wl,--exclude-libs,ALL)
+  if(NOT MSVC AND NOT APPLE)
+    target_link_options(aircast PRIVATE -Wl,--exclude-libs,ALL)
+  endif()
 
   if(COMMAND set_target_properties_obs)  # inside AirCast Studio: installs with the app's own plugins
     target_include_directories(aircast PRIVATE "${CMAKE_SOURCE_DIR}/plugins/obs-websocket/lib")  # header only, no target

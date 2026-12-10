@@ -38,6 +38,17 @@
 #include <string>
 #include <vector>
 
+extern bool opt_aircast_engine;
+inline std::string AirCastConfigPath(const char *subpath = nullptr)
+{
+	std::string base = opt_aircast_engine ? "aircast-studio" : "obs-studio";
+	if (subpath && *subpath) {
+		base += '/';
+		base += subpath;
+	}
+	return base;
+}
+
 typedef std::function<void()> VoidFunc;
 
 Q_DECLARE_METATYPE(VoidFunc)

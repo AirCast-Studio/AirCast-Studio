@@ -33,7 +33,6 @@ using CrashLogUpdateResult = OBS::CrashHandler::CrashLogUpdateResult;
 
 namespace {
 
-constexpr std::string_view crashSentinelPath = "obs-studio/.sentinel";
 constexpr std::string_view crashSentinelPrefix = "run_";
 constexpr std::string_view crashUploadURL = "https://obsproject.com/logs/upload";
 
@@ -96,7 +95,6 @@ std::pair<OBS::TimePoint, std::string> buildCrashLogUploadContent(OBS::PlatformT
 
 namespace OBS {
 
-static_assert(!crashSentinelPath.empty(), "Crash sentinel path name cannot be empty");
 static_assert(!crashSentinelPrefix.empty(), "Crash sentinel filename prefix cannot be empty");
 static_assert(!crashUploadURL.empty(), "Crash sentinel upload URL cannot be empty");
 
@@ -228,7 +226,7 @@ void CrashHandler::checkCrashState()
 
 void CrashHandler::setupSentinel()
 {
-	BPtr crashSentinelPathString = GetAppConfigPathPtr(crashSentinelPath.data());
+	BPtr crashSentinelPathString = GetAppConfigPathPtr(AirCastConfigPath(".sentinel").c_str());
 	std::string appLaunchUUIDString = appLaunchUUID_.toString(QUuid::WithoutBraces).toStdString();
 
 	std::string crashSentinelFilePath = crashSentinelPathString.Get();
