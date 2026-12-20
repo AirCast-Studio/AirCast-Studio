@@ -43,26 +43,34 @@ endif()
 # The OBS plugin itself.
 option(AIRCAST_BUILD_PLUGIN "Build the OBS plugin (needs libobs + libdatachannel)" ON)
 if(AIRCAST_BUILD_PLUGIN)
-  include(FetchContent)
   set(CMAKE_COMPILE_WARNING_AS_ERROR OFF)  # AirCast Studio turns it on; third-party code isn't ours to fix
-  set(NO_WEBSOCKET ON CACHE BOOL "" FORCE)
-  set(NO_EXAMPLES ON CACHE BOOL "" FORCE)
-  set(NO_TESTS ON CACHE BOOL "" FORCE)
-  set(LIBSRTP_TEST_APPS OFF CACHE BOOL "" FORCE)
-  FetchContent_Declare(libdatachannel
-    GIT_REPOSITORY https://github.com/paullouisageneau/libdatachannel.git
-    GIT_TAG v0.24.7
-    GIT_SHALLOW ON
-    GIT_SUBMODULES_RECURSE ON
-    EXCLUDE_FROM_ALL)
-  FetchContent_MakeAvailable(libdatachannel)
+  # Prefer the libdatachannel obs-webrtc already uses (obs-deps on Windows/macOS/Flatpak, where Flatpak builds
+  # offline). Fetching our own there would also shadow obs-webrtc's LibDataChannel::LibDataChannel target name.
+  find_package(LibDataChannel 0.20 CONFIG QUIET)
+  if(TARGET LibDataChannel::LibDataChannel)
+    set(AIRCAST_DATACHANNEL LibDataChannel::LibDataChannel)
+  else()
+    include(FetchContent)
+    set(NO_WEBSOCKET ON CACHE BOOL "" FORCE)
+    set(NO_EXAMPLES ON CACHE BOOL "" FORCE)
+    set(NO_TESTS ON CACHE BOOL "" FORCE)
+    set(LIBSRTP_TEST_APPS OFF CACHE BOOL "" FORCE)
+    FetchContent_Declare(libdatachannel
+      GIT_REPOSITORY https://github.com/paullouisageneau/libdatachannel.git
+      GIT_TAG v0.24.7
+      GIT_SHALLOW ON
+      GIT_SUBMODULES_RECURSE ON
+      EXCLUDE_FROM_ALL)
+    FetchContent_MakeAvailable(libdatachannel)
+    set(AIRCAST_DATACHANNEL LibDataChannel::LibDataChannelStatic)
+  endif()
 
   if(NOT TARGET OBS::libobs)
     find_package(libobs REQUIRED)
   endif()
 
   add_library(aircast-peer STATIC src/peer.cpp)
-  target_link_libraries(aircast-peer PUBLIC aircast-core LibDataChannel::LibDataChannelStatic)
+  target_link_libraries(aircast-peer PUBLIC aircast-core ${AIRCAST_DATACHANNEL})
   target_compile_options(aircast-peer PRIVATE ${AIRCAST_WARN})
 
   if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING)
