@@ -7,14 +7,26 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)  # everything ends up inside aircast.so
 
-find_package(PkgConfig REQUIRED)
-pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET libavcodec libavutil)
+if(PROJECT_IS_TOP_LEVEL)
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET libavcodec libavutil)
+  set(AIRCAST_FFMPEG PkgConfig::FFMPEG)
+else()
+  # In-tree: OBS's own finder works on every platform (no pkg-config on Windows/macOS obs-deps).
+  find_package(FFmpeg REQUIRED COMPONENTS avcodec avutil)
+  set(AIRCAST_FFMPEG FFmpeg::avcodec FFmpeg::avutil)
+endif()
+
+# MSVC reads -Wall as /Wall (every warning) and OBS builds with warnings as errors.
+if(NOT MSVC)
+  set(AIRCAST_WARN -Wall -Wextra)
+endif()
 
 # Media core: RTP, SDP filter, decoder. No OBS, so it is unit-tested on its own.
 add_library(aircast-core STATIC src/rtp_video.cpp src/sdp_filter.cpp src/decoder.cpp)
 target_include_directories(aircast-core PUBLIC src)
-target_link_libraries(aircast-core PUBLIC PkgConfig::FFMPEG)
-target_compile_options(aircast-core PRIVATE -Wall -Wextra)
+target_link_libraries(aircast-core PUBLIC ${AIRCAST_FFMPEG})
+target_compile_options(aircast-core PRIVATE ${AIRCAST_WARN})
 
 if(PROJECT_IS_TOP_LEVEL)
   include(CTest)
@@ -51,7 +63,7 @@ if(AIRCAST_BUILD_PLUGIN)
 
   add_library(aircast-peer STATIC src/peer.cpp)
   target_link_libraries(aircast-peer PUBLIC aircast-core LibDataChannel::LibDataChannelStatic)
-  target_compile_options(aircast-peer PRIVATE -Wall -Wextra)
+  target_compile_options(aircast-peer PRIVATE ${AIRCAST_WARN})
 
   if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING)
     add_executable(test_peer tests/test_peer.cpp)
@@ -65,7 +77,7 @@ if(AIRCAST_BUILD_PLUGIN)
   if(WIN32)
     target_link_libraries(aircast PRIVATE ws2_32)
   endif()
-  target_compile_options(aircast PRIVATE -Wall -Wextra)
+  target_compile_options(aircast PRIVATE ${AIRCAST_WARN})
   # Keep libdatachannel's symbols private so they can't clash with another copy in OBS.
   set_target_properties(aircast PROPERTIES PREFIX "" CXX_VISIBILITY_PRESET hidden)
   if(NOT MSVC AND NOT APPLE)
