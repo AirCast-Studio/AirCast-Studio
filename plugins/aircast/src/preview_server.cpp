@@ -268,10 +268,11 @@ std::mutex g_thumb_mtx;
 std::map<uint32_t, uint64_t> g_last_thumb_ns;
 
 // Program raw video callback state
+// g_prog_mtx is held while adding/removing the callback, which waits for libobs's video thread; the callback runs
+// on that thread, so it must never take g_prog_mtx (it deadlocked the whole engine). It reads g_prog_size instead.
 std::mutex g_prog_mtx;
 bool g_prog_active = false;
-uint32_t g_prog_w = 0;
-uint32_t g_prog_h = 0;
+std::atomic<uint32_t> g_prog_size{0}; // w << 16 | h, set only while the callback is not registered
 
 bool send_all(sock_t s, const uint8_t *buf, size_t len)
 {
@@ -635,14 +636,8 @@ void raw_program_cb(void *, struct video_data *frame)
 {
 	if (!frame || !frame->data[0] || !g_client_connected.load(std::memory_order_relaxed))
 		return;
-	uint32_t w = 0, h = 0;
-	{
-		std::lock_guard l(g_prog_mtx);
-		if (!g_prog_active)
-			return;
-		w = g_prog_w;
-		h = g_prog_h;
-	}
+	const uint32_t size = g_prog_size.load(std::memory_order_acquire);
+	const uint32_t w = size >> 16, h = size & 0xFFFF;
 	if (!w || !h)
 		return;
 
@@ -743,8 +738,7 @@ ProgramPreviewState set_program_preview(bool enabled)
 		if (g_prog_active) {
 			obs_remove_raw_video_callback(raw_program_cb, nullptr);
 			g_prog_active = false;
-			g_prog_w = 0;
-			g_prog_h = 0;
+			g_prog_size.store(0, std::memory_order_release);
 		}
 		return {false, 0, 0};
 	}
@@ -764,7 +758,8 @@ ProgramPreviewState set_program_preview(bool enabled)
 	w = std::max(2u, w & ~1u);
 	h = std::max(2u, h & ~1u);
 
-	if (g_prog_active && g_prog_w == w && g_prog_h == h)
+	const uint32_t size = w << 16 | h; // both at most kMaxPreviewDim
+	if (g_prog_active && g_prog_size.load(std::memory_order_acquire) == size)
 		return {true, w, h};
 	if (g_prog_active) {
 		obs_remove_raw_video_callback(raw_program_cb, nullptr);
@@ -778,8 +773,7 @@ ProgramPreviewState set_program_preview(bool enabled)
 	conv.range = VIDEO_RANGE_PARTIAL;
 	conv.colorspace = VIDEO_CS_709;
 
-	g_prog_w = w;
-	g_prog_h = h;
+	g_prog_size.store(size, std::memory_order_release);
 	g_prog_active = true;
 	obs_add_raw_video_callback(&conv, raw_program_cb, nullptr);
 	return {true, w, h};

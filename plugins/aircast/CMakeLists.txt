@@ -60,6 +60,9 @@ if(AIRCAST_BUILD_PLUGIN)
       GIT_TAG v0.24.7
       GIT_SHALLOW ON
       GIT_SUBMODULES_RECURSE ON
+      # Keeps a phone connected when its USB cable is pulled. The checkout makes re-running the patch safe.
+      PATCH_COMMAND git -C deps/libjuice checkout -- src/agent.c
+      COMMAND git -C deps/libjuice apply "${CMAKE_CURRENT_SOURCE_DIR}/patches/libjuice-follow-nomination.patch"
       EXCLUDE_FROM_ALL)
     FetchContent_MakeAvailable(libdatachannel)
     set(AIRCAST_DATACHANNEL LibDataChannel::LibDataChannelStatic)

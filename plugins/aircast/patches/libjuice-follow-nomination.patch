@@ -1,0 +1,42 @@
+--- a/src/agent.c
++++ b/src/agent.c
+@@ -1426,6 +1426,21 @@
+ 	}
+ }
+ 
++// AirCast: libwebrtc nominates another pair when its current network goes away (USB cable pulled).
++// Follow the latest nomination, otherwise we keep sending on the dead pair and fail when its consent expires.
++static void agent_nominate_pair(juice_agent_t *agent, ice_candidate_pair_t *pair) {
++	if (pair->nominated)
++		return;
++	for (int i = 0; i < agent->candidate_pairs_count; ++i) {
++		ice_candidate_pair_t *other = agent->ordered_pairs[i];
++		if (other != pair)
++			other->nominated = other->nomination_requested = false;
++	}
++	pair->nominated = true;
++	// Only the nominated pair gets keepalives, so this one's consent may be long out of date
++	pair->consent_expiry = current_timestamp() + CONSENT_TIMEOUT;
++}
++
+ int agent_process_stun_binding(juice_agent_t *agent, const stun_message_t *msg,
+                                agent_stun_entry_t *entry, const addr_record_t *src,
+                                const addr_record_t *relayed) {
+@@ -1497,7 +1512,7 @@
+ 			// the nominated flag value of the valid pair to true.
+ 			if (pair->state == ICE_CANDIDATE_PAIR_STATE_SUCCEEDED) {
+ 				JLOG_DEBUG("Got a nominated pair (controlled)");
+-				pair->nominated = true;
++				agent_nominate_pair(agent, pair);
+ 			} else if (!pair->nomination_requested) {
+ 				JLOG_DEBUG("Pair nomination requested (controlled)");
+ 				pair->nomination_requested = true;
+@@ -1595,7 +1610,7 @@
+ 			if (pair->nomination_requested) {
+ 				JLOG_DEBUG("Got a nominated pair (%s)",
+ 				           agent->mode == AGENT_MODE_CONTROLLING ? "controlling" : "controlled");
+-				pair->nominated = true;
++				agent_nominate_pair(agent, pair);
+ 			}
+ 		} else if (entry->type == AGENT_STUN_ENTRY_TYPE_SERVER) {
+ 			agent_update_gathering_done(agent);
